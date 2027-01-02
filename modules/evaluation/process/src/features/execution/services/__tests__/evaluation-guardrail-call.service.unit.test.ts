@@ -65,7 +65,9 @@ function serviceOver(
   const reads: Parameters<TraceApi["readThreadsTraces"]>[0][] = [];
   const principals: unknown[] = [];
   const service = EvaluationGuardrailCallService.create({
-    flag: { isOn: async () => true },
+    evaluators: createApiFixture(),
+    blockFlag: { isOn: async () => true },
+    editorFlag: { isOn: async () => true },
     traces: createApiFixture<TraceApi>({
       resolveApiKeyProtections: async ({ principal }) => {
         principals.push(principal);

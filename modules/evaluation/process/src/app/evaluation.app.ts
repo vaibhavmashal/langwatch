@@ -132,6 +132,7 @@ import { EvaluationExecutionPreparationService } from "../features/execution/ser
 import { EvaluationExecutionReceiptService } from "../features/execution/services/evaluation-execution-receipt.service.ts";
 import { EvaluationExecutionService } from "../features/execution/services/evaluation-execution.service.ts";
 import { EvaluationFilterMatchingService } from "../features/execution/services/evaluation-filter-matching.service.ts";
+import { EvaluationGuardrailBlockFlagService } from "../features/execution/services/evaluation-guardrail-block-flag.service.ts";
 import { EvaluationGuardrailCallService } from "../features/execution/services/evaluation-guardrail-call.service.ts";
 import { EvaluationGuardrailCheckService } from "../features/execution/services/evaluation-guardrail-check.service.ts";
 import { FlaggedEvaluationInputsOffloadService } from "../features/execution/services/evaluation-inputs-offload-switch.service.ts";
@@ -649,10 +650,15 @@ export class EvaluationModule implements EvaluationApiContract {
     });
     this.#lateCalls = EvaluationLateCallService.create({ calls: lateCalls });
     this.#guardrailCalls = EvaluationGuardrailCallService.create({
-      flag: EvaluationEditorFlagService.create({
+      blockFlag: EvaluationGuardrailBlockFlagService.create({
         flags: dependencies.featureFlags,
         projects: dependencies.projects,
       }),
+      editorFlag: EvaluationEditorFlagService.create({
+        flags: dependencies.featureFlags,
+        projects: dependencies.projects,
+      }),
+      evaluators: dependencies.evaluators,
       traces: dependencies.traces,
     });
     this.#commands = commands;
@@ -833,6 +839,10 @@ export class EvaluationModule implements EvaluationApiContract {
       }),
       llmJudge,
       editorFlag,
+      guardrailBlockFlag: EvaluationGuardrailBlockFlagService.create({
+        flags: dependencies.featureFlags,
+        projects: dependencies.projects,
+      }),
     });
     const runner = EvaluationVerdictRunService.create({ execution });
     const draftExamples = EvaluationDraftExamplesService.create({
@@ -885,6 +895,7 @@ export class EvaluationModule implements EvaluationApiContract {
       settingsRecovery: EvaluationSettingsRecoverySwitchService.create(dependencies.featureFlags),
       confirmedOrganization,
       retiredJudges: EvaluationRetiredEvaluatorService.create({
+        evaluators: dependencies.evaluators,
         decisionModels: dependencies.modelProviders,
         projectModels: models,
         llmJudge,
@@ -1422,6 +1433,10 @@ export class EvaluationModule implements EvaluationApiContract {
     this.#guardrails.check(input);
   guardrailCallsFailClosed: EvaluationApiContract["guardrailCallsFailClosed"] = (input) =>
     this.#guardrailCalls.failsClosed(input);
+  refusesStoredResults: EvaluationApiContract["refusesStoredResults"] = (input) =>
+    this.#guardrailCalls.refusesStoredResults(input);
+  getGuardrailEvaluatorType: EvaluationApiContract["getGuardrailEvaluatorType"] = (input) =>
+    this.#guardrailCalls.getEvaluatorType(input);
   readGuardrailConversation: EvaluationApiContract["readGuardrailConversation"] = (input) =>
     this.#guardrailCalls.readConversation(input);
   answerPlainJsonCall: EvaluationApiContract["answerPlainJsonCall"] = (input) =>

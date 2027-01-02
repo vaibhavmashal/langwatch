@@ -83,6 +83,7 @@ export function evaluatorOverMemory({
   enabledFlags = [],
   piiAccess = { kind: "available" },
   azureSafety = false,
+  isOpenAiKeySet = false,
   isSaas = false,
 }: {
   workflows?: Partial<WorkflowApi>;
@@ -92,6 +93,8 @@ export function evaluatorOverMemory({
   piiAccess?: PiiEvaluationAccess | Error;
   /** Whether every project has its Azure Safety keys. */
   azureSafety?: boolean;
+  /** Whether the install has the OpenAI key its moderation checks ran on. */
+  isOpenAiKeySet?: boolean;
   /** The hosted product, whose moved language checks ask LangWatch Instant. */
   isSaas?: boolean;
 } = {}): EvaluatorApi {
@@ -144,9 +147,11 @@ export function evaluatorOverMemory({
           getOrganizationId: async () => "organization-1",
           findOrganizationId: async () => "organization-1",
           listIdsByOrganization: async ({ organizationId }) => [organizationId],
+          findLiveNonGovernanceIdsByOrganization: async () => ["project-1"],
         }),
         flags: createApiFixture<FeatureFlagApi>({
           isEnabled: async (flagKey) => enabledFlags.includes(flagKey),
+          resolveEnabledState: async (flagKey) => (enabledFlags.includes(flagKey) ? "on" : "off"),
         }),
         plans: createApiFixture<EntitlementApi>({
           getActivePlan: async () => ({
@@ -188,5 +193,6 @@ export function evaluatorOverMemory({
       secrets: new ScopedSecrets(async (_handle, build) => build(undefined)),
     },
     graph,
+    { isOpenAiKeySet },
   );
 }

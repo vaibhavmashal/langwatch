@@ -20,6 +20,7 @@ import {
   sourceOverQuery,
   sourceWithRename,
 } from "../online-evaluation-judge-source.ts";
+import { judgeAfterUpdate, judgeUpdateSchema } from "../online-evaluation-judge-update.ts";
 import {
   answersOf,
   CONVERSATION_DEFAULT_PROMPTS,
@@ -35,6 +36,7 @@ import {
   withFailOnToggled,
   withResultType,
   type JudgeDraft,
+  withLlmModel,
   withMessages,
   withPrompt,
   withPromptMode,
@@ -268,6 +270,47 @@ describe("given a saved evaluator", () => {
     expect(judgeIssuesOf({ judge: reading.judge, variables: ["input"] })).toEqual([]);
   });
 
+  /** @scenario "A judge saved without a model stays on the project's default model" */
+  it("writes no model for a judge saved without one until a model is picked", () => {
+    const reading = judgeOfEvaluator({
+      id: "evaluator_1",
+      type: "evaluator",
+      config: { evaluatorType: "langevals/llm_boolean", settings: { prompt: "Is {{output}} ok?" } },
+    });
+    if (reading.kind !== "editable") throw new Error("expected an editable judge");
+    // The page fills in the project's default model, so the member sees what answers.
+    const shown = { ...reading.judge, llmModel: "openai/gpt-6-luna" };
+    const settingsOf = (judge: JudgeDraft) =>
+      judgeWriteOf({ judge, variables: VARIABLES, base: reading.base }).settings;
+
+    expect(reading.judge.llmModel).toBe("");
+    expect(judgeIssuesOf({ judge: reading.judge, variables: VARIABLES })).toEqual([]);
+    expect(settingsOf({ ...shown, prompt: "Is {{output}} kind?" })).toEqual({
+      prompt: "Is {{output}} kind?",
+    });
+    expect(settingsOf(withLlmModel({ judge: shown, model: "openai/gpt-5" }))).toMatchObject({
+      model: "openai/gpt-5",
+    });
+  });
+
+  /** @scenario "A judge saved without a model stays on the project's default model" */
+  it("keeps the project's default model through a sent change that names no model", () => {
+    const onDefault: JudgeDraft = { ...DEFAULT_JUDGE, engine: "llm_judge", isOnProjectModel: true };
+    const after = (settings: Record<string, unknown>) =>
+      judgeAfterUpdate({
+        judge: onDefault,
+        update: judgeUpdateSchema.parse({ config: { settings } }),
+        now: {},
+      });
+
+    expect(after({ prompt: "Is {{output}} kind?" })).toMatchObject({
+      judge: { prompt: "Is {{output}} kind?", isOnProjectModel: true },
+    });
+    const picked = after({ model: "openai/gpt-5" });
+    expect(picked).toMatchObject({ kind: "judge", judge: { llmModel: "openai/gpt-5" } });
+    expect(picked.kind === "judge" && picked.judge.isOnProjectModel).toBeFalsy();
+  });
+
   it("keeps the settings the form does not show when written back", () => {
     const reading = judgeOfEvaluator({
       id: "evaluator_1",
@@ -361,6 +404,32 @@ describe("given a saved evaluator", () => {
       judgeOfEvaluator({ id: "evaluator_1", type: "workflow", config: {}, workflowId: "wf_1" })
         .kind,
     ).toBe("read_only");
+  });
+
+  /** @scenario "A score judge saved without a range gets one only when the member changes it" */
+  it("writes a score range only when one was saved or the member changed it", () => {
+    const prompt = "Score the answer from 1 to 10.";
+    const settingsAfter = (
+      settings: Record<string, unknown>,
+      change: Partial<JudgeDraft>,
+      evaluatorType = "langevals/llm_score",
+    ) => {
+      const config = { evaluatorType, settings: { model: LLM.llmModel, prompt, ...settings } };
+      const reading = judgeOfEvaluator({ id: "evaluator_1", type: "evaluator", config });
+      if (reading.kind !== "editable") throw new Error(reading.reason);
+      const { base, judge } = reading;
+      return judgeWriteOf({ judge: { ...judge, ...change }, variables: VARIABLES, base }).settings;
+    };
+    const edited = { prompt: `${prompt} Be strict.` };
+
+    const written = settingsAfter({}, edited);
+
+    expect(written).toEqual({ model: LLM.llmModel, ...edited });
+    expect(settingsAfter({}, { scoreMax: 10 })).toMatchObject({ max: 10 });
+    expect(settingsAfter({}, { scoreMax: 10 })).not.toHaveProperty("min");
+    expect(settingsAfter({ min: 0, max: 1 }, edited)).toMatchObject({ min: 0, max: 1 });
+    const scored = { resultType: "score", scoreMin: 0, scoreMax: 1 } as const;
+    expect(settingsAfter({}, scored, "langevals/llm_boolean")).toMatchObject({ min: 0, max: 1 });
   });
 
   /** @scenario "A saved judge switched to a score starts on 1 to 5" */

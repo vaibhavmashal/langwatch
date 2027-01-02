@@ -3,6 +3,7 @@
  * `EvaluatorApi` a peer's suite hands it. Every other peer permits or throws by name.
  */
 import type { AnalyticsApi } from "@langwatch/analytics-contract";
+import { realStatementDescriber } from "@langwatch/analytics-process/testing";
 import type { AuthzApi } from "@langwatch/authz-contract";
 import type { DataPrivacyApi } from "@langwatch/data-privacy-contract";
 import type { Evaluator, EvaluatorApi } from "@langwatch/evaluator-contract";
@@ -21,13 +22,13 @@ import { MemoryMonitorRepository } from "../../repositories/memory/memory.monito
 
 type MonitorSetup = Parameters<typeof MonitorModule.create>[0];
 
-/** `MonitorApi` as the monitor module answers it, over the seeded monitor rows. */
+/** `MonitorApi` as the monitor module answers it, and its move of retired evaluators, over rows. */
 export function monitorsOverMemory({
   evaluators,
   seed,
   joined = [],
   isEditorOn = false,
-  analytics = createApiFixture<AnalyticsApi>(),
+  analytics = createApiFixture<AnalyticsApi>(realStatementDescriber()),
 }: {
   evaluators: EvaluatorApi;
   seed: MonitorWithEvaluator[];
@@ -35,9 +36,9 @@ export function monitorsOverMemory({
   joined?: Evaluator[];
   /** release_online_evaluations_editor, which a write naming a query needs. */
   isEditorOn?: boolean;
-  /** Reads the statement of a write that names a query. */
+  /** Reads the statement of a write that names a query, and of the upgrade's. */
   analytics?: AnalyticsApi;
-}): MonitorApi {
+}): MonitorApi & Pick<MonitorModule, "moveTenantRetiredEvaluators"> {
   return MonitorModule.create({
     repositories: { monitors: MemoryMonitorRepository.create({ seed, evaluators: joined }) },
     channels: { estimates: { findCachedOnlineEvaluationCosts: async () => [] } },
@@ -47,9 +48,16 @@ export function monitorsOverMemory({
       evaluators,
       featureFlags: createApiFixture<FeatureFlagApi>({
         isEnabled: async (key: string) => isEditorOn && key === "release_online_evaluations_editor",
+        resolveEnabledState: async (key) =>
+          isEditorOn && key === "release_online_evaluations_editor" ? "on" : "off",
       }),
       workflows: createApiFixture<WorkflowApi>(),
-      projects: createApiFixture<ProjectApi>({ findOrganizationId: async () => "organization-1" }),
+      projects: createApiFixture<ProjectApi>({
+        findOrganizationId: async () => "organization-1",
+        findLiveNonGovernanceIdsByOrganization: async () => [
+          ...new Set(seed.map(({ projectId }) => projectId)),
+        ],
+      }),
       users: createApiFixture<UserApi>({ getProfiles: async () => [] }),
       notifications: createApiFixture<NotificationService>(),
       analytics,

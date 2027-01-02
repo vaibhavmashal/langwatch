@@ -33,7 +33,6 @@ import {
 } from "@langwatch/evaluator-contract";
 import { isDecisionModelId } from "@langwatch/model-provider-contract";
 
-import { DEFAULT_LLM_JUDGE_MODEL } from "../index.ts";
 import { isReservedInPython, requiredCodeParametersOf } from "./online-evaluation-code-names.ts";
 import {
   DEFAULT_QUERY_JUDGE,
@@ -203,6 +202,8 @@ export type JudgePromptMode = "prompt" | "messages";
 export type JudgeDraft = Readonly<{
   engine: JudgeEngineKind | null;
   llmModel: string;
+  /** Saved without a model, so it asks the project's default one, which `llmModel` then shows. */
+  isOnProjectModel?: boolean | undefined;
   decisionModel: string;
   resultType: EvaluatorJudgeResultType;
   prompt: string;
@@ -383,6 +384,11 @@ export function withPrompt({ judge, prompt }: { judge: JudgeDraft; prompt: strin
     prompt,
     messages: messages.map((one) => (one === system ? { ...one, content: prompt } : one)),
   };
+}
+
+/** An LLM judge on a model a member picked, which it keeps when the project's default changes. */
+export function withLlmModel({ judge, model }: { judge: JudgeDraft; model: string }): JudgeDraft {
+  return { ...judge, llmModel: model, isOnProjectModel: false };
 }
 
 /** The judge with its messages edited; the prompt follows them. */
@@ -754,7 +760,7 @@ export function judgeIssuesOf(input: JudgeIssuesInput): JudgeIssue[] {
     ...promptIssuesOf(judge, variables),
     ...resultIssuesOf(judge),
     ...(judge.engine === "decision" ? decisionIssuesOf(judge) : []),
-    ...(judge.engine === "llm_judge" && !judge.llmModel
+    ...(judge.engine === "llm_judge" && !judge.llmModel && !judge.isOnProjectModel
       ? [{ field: "model" as const, message: "Pick a model for the LLM judge." }]
       : []),
   ];
@@ -806,19 +812,24 @@ type JudgeSettings = Readonly<{
   scoreMax: number;
 }>;
 
+/** The range a score judge saved without one runs on. */
+const UNSET_SCORE_RANGE = { min: 0, max: 1 } as const;
+
 /** A judge's saved settings in the form's shape; undefined when one of them is not. */
 function parseJudgeSettings(
   settings: Record<string, unknown>,
   resultType: EvaluatorJudgeResultType,
 ): JudgeSettings | undefined {
-  const model = settings.model ?? DEFAULT_LLM_JUDGE_MODEL;
+  const model = settings.model ?? "";
   const prompt = settings.prompt ?? DEFAULT_PROMPTS[resultType];
   const categories = parseCategories(settings.categories);
-  // A score judge saved without a range runs on 0 to 1; any other judge has no range yet.
-  const [lowest, highest] =
-    resultType === "score" ? [0, 1] : [DEFAULT_JUDGE.scoreMin, DEFAULT_JUDGE.scoreMax];
-  const scoreMin = parseNumberOr(settings.min, lowest);
-  const scoreMax = parseNumberOr(settings.max, highest);
+  // Any judge but a score one has no range yet.
+  const unset =
+    resultType === "score"
+      ? UNSET_SCORE_RANGE
+      : { min: DEFAULT_JUDGE.scoreMin, max: DEFAULT_JUDGE.scoreMax };
+  const scoreMin = parseNumberOr(settings.min, unset.min);
+  const scoreMax = parseNumberOr(settings.max, unset.max);
   if (typeof model !== "string" || typeof prompt !== "string" || !categories) return undefined;
   if (scoreMin === undefined || scoreMax === undefined) return undefined;
   return { model, prompt, categories, scoreMin, scoreMax };
@@ -860,6 +871,13 @@ function parseSpecialisedReading({
   if (exact.kind === "another") return undefined;
   const { check, checks } = exact;
   return { kind: "editable", judge: { ...DEFAULT_JUDGE, engine: check, exact: checks }, base };
+}
+
+/** The engine and model of a saved judge; one saved without a model asks the project's default. */
+function judgeModelOf({ model, isDecision }: { model: string; isDecision: boolean }) {
+  if (isDecision) return { engine: "decision", llmModel: "", decisionModel: model } as const;
+  const isOnProjectModel = model === "" ? { isOnProjectModel: true } : {};
+  return { engine: "llm_judge", llmModel: model, decisionModel: "", ...isOnProjectModel } as const;
 }
 
 /** A saved evaluator read into the form, or a reason it is shown read-only. */
@@ -904,9 +922,7 @@ export function judgeOfEvaluator(evaluator: {
     kind: "editable",
     judge: {
       ...DEFAULT_JUDGE,
-      engine: isDecision ? "decision" : "llm_judge",
-      llmModel: isDecision ? "" : model,
-      decisionModel: isDecision ? model : "",
+      ...judgeModelOf({ model, isDecision }),
       resultType,
       prompt,
       ...messagesModeOf({ isDecision, settings: config.settings }),
@@ -1165,6 +1181,18 @@ export function judgeWriteOf({
   };
 }
 
+/** The model a judge is saved with; none while it goes on asking the project's default one. */
+function judgeModelWriteOf({
+  judge,
+  kind,
+}: {
+  judge: JudgeDraft;
+  kind: "decision" | "llm_judge";
+}): { model?: string } {
+  if (kind === "decision") return { model: judge.decisionModel };
+  return judge.isOnProjectModel ? {} : { model: judge.llmModel };
+}
+
 /** A judge's settings, keeping the saved ones this editor does not show. */
 function judgeSettingsWriteOf({
   judge,
@@ -1182,11 +1210,30 @@ function judgeSettingsWriteOf({
   );
   return {
     ...kept,
-    model: kind === "decision" ? judge.decisionModel : judge.llmModel,
+    ...judgeModelWriteOf({ judge, kind }),
     prompt: judgePromptText(judge),
     ...(isMessagesJudge(judge) ? { messages: judge.messages } : {}),
     ...(judge.resultType === "category" ? { categories: judge.categories } : {}),
-    ...(judge.resultType === "score" ? { min: judge.scoreMin, max: judge.scoreMax } : {}),
+    ...scoreRangeWriteOf({ judge, baseConfig }),
+  };
+}
+
+/** A score judge's bounds; one it was saved without is written once the member changes it. */
+function scoreRangeWriteOf({
+  judge,
+  baseConfig,
+}: {
+  judge: JudgeDraft;
+  baseConfig: Record<string, unknown>;
+}): { min?: number; max?: number } {
+  if (judge.resultType !== "score") return {};
+  const isSaved = baseConfig.evaluatorType === LEGACY_TYPE_BY_RESULT.score;
+  const saved = recordOf(baseConfig.settings);
+  const isUnset = (bound: "min" | "max", value: number) =>
+    isSaved && (saved[bound] ?? null) === null && value === UNSET_SCORE_RANGE[bound];
+  return {
+    ...(isUnset("min", judge.scoreMin) ? {} : { min: judge.scoreMin }),
+    ...(isUnset("max", judge.scoreMax) ? {} : { max: judge.scoreMax }),
   };
 }
 

@@ -15,6 +15,7 @@ import {
 } from "./online-evaluation-draft-marks.ts";
 import type {
   EditorDraft,
+  FormDraft,
   KeptConditions,
   QueryDraft,
   QueryWords,
@@ -28,7 +29,7 @@ import {
   sourceWithRename,
   type JudgeSource,
 } from "./online-evaluation-judge-source.ts";
-import type { JudgeDraft } from "./online-evaluation-judge.ts";
+import { isStarterCode, type JudgeDraft } from "./online-evaluation-judge.ts";
 import type { QuerySelection } from "./online-evaluation-prompt-over-query.ts";
 import {
   partsAcrossLevels,
@@ -86,6 +87,16 @@ function levelKeyOf({ level, isBatch }: HeldLevel): string {
 }
 
 /**
+ * Whether the judge reads its variables through a prompt, which is reworded for another level.
+ * Code the member wrote names its own inputs, so it keeps them, picked now or left for later.
+ */
+function isReadByPrompt({ form }: QueryDraft & { form?: FormDraft }): boolean {
+  if (form === undefined) return false;
+  const { engine, code } = form.judge.judge;
+  return (engine === "llm_judge" || engine === "decision") && isStarterCode(code);
+}
+
+/**
  * The query at another level: the one that level had, or the parts the new level keeps. A query
  * the words do not hold in full stays as the member wrote it, never half of it.
  */
@@ -110,7 +121,12 @@ function atLevel<Draft extends QueryDraft>({
     return withWhat({ draft, change: { ...next, queryByLevel, query: had, words: undefined } });
   }
   const parts = shown.isEditableInWords
-    ? partsAcrossLevels({ parts: shown.parts, from: what.level, to: next.level })
+    ? partsAcrossLevels({
+        parts: shown.parts,
+        from: what.level,
+        to: next.level,
+        isReadByPrompt: isReadByPrompt(draft),
+      })
     : unreadPartsFor({ level: next.level, isSaved: what.isSaved });
   const query = printStatement(parts, next.level, { isBatch: next.isBatch });
   const words = { parts, level: next.level };

@@ -270,6 +270,45 @@ Feature: A gateway guardrail runs an evaluator at a label
       Then a fail-closed guardrail blocks and a fail-open one allows
 
     @unit
+    Scenario: A guardrail made on a monitor keeps letting calls through when its check never judged
+      Given a fail-closed guardrail made on a monitor of an Azure or OpenAI moderation check
+      And the keys of that check were never set up
+      When the upgrade moves the project's retired evaluators and the gateway checks a call
+      Then the check is asked as before, and the call goes through
+
+    @unit
+    Scenario: A gateway guardrail on a moved check answers as before the upgrade
+      Given a guardrail made on a monitor of each of the older checks, on the request and on the response
+      When the upgrade moves the check to a judge, with the new online evaluation editor on or off
+      Then a fail-closed and a fail-open guardrail answer the same call as they did before
+      And a check that requires a field the side of the call never has lets the call through, and no model is asked where none was asked
+
+    @unit
+    Scenario: A gateway guardrail on a moved check goes on when the editor is switched off
+      Given a fail-closed guardrail on a check the upgrade moved with the new editor on
+      When the editor is switched off for the organization
+      Then a call without a field the check requires goes through, as it did with the editor on
+
+    @unit
+    Scenario: A gateway guardrail with a reworded question is judged on the texts it gets
+      Given a guardrail on a moved check whose question a member reworded, made on a monitor or naming its evaluator
+      When the gateway checks a side of the call that lacks a field the check required
+      Then the judge is asked with that field empty, and its verdict allows or blocks the call
+      And the answer is the one a judge a member wrote with the same question gives, with the new online evaluation editor on or off
+
+    @unit
+    Scenario: A gateway guardrail that blocks for a missing field names it
+      Given a fail-closed guardrail on an exact match check, which requires an expected output
+      When the gateway checks a response
+      Then the call is blocked, and the reason names the check and the field
+
+    @unit
+    Scenario: A gateway guardrail that fails for another known reason keeps its text to itself
+      Given a fail-closed guardrail whose check fails with an error that describes what went wrong
+      When the gateway checks a request
+      Then the call is blocked with "guardrail evaluator failed to run", without the error's text
+
+    @unit
     Scenario: A code evaluator reads the variables the guardrail maps
       Given a guardrail on a code evaluator that maps "question" to the input
       When the gateway checks a request whose content is "hello"

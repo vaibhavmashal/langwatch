@@ -161,6 +161,22 @@ Feature: How to judge, Test it and Save in the online evaluation editor
   # The default model of a new LLM judge
 
   @unit
+  Scenario: A judge saved without a model stays on the project's default model
+    Given a saved LLM judge that names no model
+    When a member opens it
+    Then the model shown is the project's default one
+    And saving another change keeps it on the project's default model
+    And picking a model saves that one
+
+  @integration
+  Scenario: A judge on the project's default model shows no other model
+    Given a saved LLM judge that names no model
+    And a project whose default model is not set, or not offered by its providers
+    When a member opens it
+    Then no model is shown, and the editor says to pick one or to set a default model
+    But with a default model its providers offer, that one is shown
+
+  @unit
   Scenario: A new LLM judge starts on the project's default model
     Given the project's default model setting names a model one of its providers offers
     When a new LLM judge is started
@@ -267,6 +283,13 @@ Feature: How to judge, Test it and Save in the online evaluation editor
     When the member picks the result type "Score"
     Then the range reads from 1 to 5, as its default prompt says
     But a score judge saved without a range reads 0 to 1, which it runs on
+
+  @unit
+  Scenario: A score judge saved without a range gets one only when the member changes it
+    Given a saved score judge without a range, whose prompt asks for a score from 1 to 10
+    When the member changes its prompt and saves
+    Then no range is written, so the judge is asked on its prompt's scale as before
+    But a range the member changes is written, and so is one that was saved
 
   @unit
   Scenario: Changing the result type and back keeps the marks and the reasons

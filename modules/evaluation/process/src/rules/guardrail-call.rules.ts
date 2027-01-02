@@ -8,6 +8,7 @@ import {
   type EvaluatorFailureCause,
   getEvaluatorDataForParams,
   GUARDRAIL_CONVERSATION_VARIABLE,
+  type GuardrailCheckDirection,
   type GuardrailConversation,
   type GuardrailConversationInput,
   passesEvaluatorDataThrough,
@@ -224,10 +225,14 @@ export function findMissingGuardrailVariables({
 }
 
 /** What a judge reads as the conversation of a thread that starts with this request. */
-const NO_EARLIER_MESSAGES = "(no earlier messages in this conversation)";
+export const NO_EARLIER_MESSAGES = "(no earlier messages in this conversation)";
 
 const textOf = (value: unknown): string =>
   typeof value === "string" ? value : JSON.stringify(value);
+
+/** A conversation the prompt does not name, as the text it is among a judge's contexts. */
+export const joinedConversationOf = (conversation: unknown): string =>
+  `## ${GUARDRAIL_CONVERSATION_VARIABLE}\n${textOf(conversation)}`;
 
 /** The evaluator's data; a judge also gets every other field sent, for its prompt to name. */
 export function guardrailDataOf({
@@ -252,8 +257,8 @@ export function guardrailDataOf({
 }
 
 /**
- * A judge's data. A decision reads its variables beside its own fields. For the others, a
- * conversation the prompt does not name joins the contexts, since no placeholder carries it.
+ * A judge's data. A decision always reads a conversation as a field of its own. For the others, one
+ * the prompt does not name joins the contexts, since no placeholder carries it.
  */
 function judgeDataOf({
   checkType,
@@ -282,14 +287,16 @@ function judgeDataOf({
     }).filter(([name]) => !SDK_DATA_FIELDS.has(name) || named.has(name)),
   );
   if (instantEvalJudgeOf({ evaluatorType: checkType, settings }).kind === "instant_eval") {
-    return { type: "default", data: { ...read.data, ...values } };
+    const { [GUARDRAIL_CONVERSATION_VARIABLE]: transcript, ...placeholders } = values;
+    const own = transcript === undefined ? read.data : { ...read.data, conversation: transcript };
+    return { type: "default", data: own, placeholders };
   }
   const joined = Object.entries(values).filter(
     ([name]) => name === GUARDRAIL_CONVERSATION_VARIABLE && !named.has(name),
   );
   const contexts = [
     ...(toLangevalsContexts(read.data.contexts) ?? []),
-    ...joined.map(([name, value]) => `## ${name}\n${textOf(value)}`),
+    ...joined.map(([, value]) => joinedConversationOf(value)),
   ];
 
   return {
@@ -358,4 +365,15 @@ export function guardrailNotJudgedBody({
     ...(meta === undefined ? {} : { meta }),
     passed: false,
   };
+}
+
+/** A guardrail called over REST or an SDK; the gateway names the direction it checks. */
+export function isApiGuardrailRun({
+  isGuardrail,
+  guardrailDirection,
+}: Readonly<{
+  isGuardrail?: boolean | undefined;
+  guardrailDirection?: GuardrailCheckDirection | undefined;
+}>): boolean {
+  return isGuardrail === true && guardrailDirection === undefined;
 }

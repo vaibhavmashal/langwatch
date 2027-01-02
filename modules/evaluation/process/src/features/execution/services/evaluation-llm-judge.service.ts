@@ -110,6 +110,8 @@ type LlmJudgeRunData = {
   placeholders?: Record<string, unknown>;
   /** Whether those names are content on their own, as on a guardrail that fails closed. */
   judgesPlaceholders?: true;
+  /** The text `null` in the data is what the trace says. */
+  isNullText?: true;
 };
 
 /** One judge run: the content, the engine, and the monitor and evaluation it is for. */
@@ -126,6 +128,7 @@ type LlmJudgeCall = Readonly<{
   promptCache?: EvaluationMonitorPromptCache | undefined;
   /** The files of the trace's input and output, which its captured text leaves out. */
   traceMedia?: JudgeTraceMedia | undefined;
+  isNullText?: boolean | undefined;
   signal?: AbortSignal | undefined;
   queued?: boolean;
   /** The online evaluation the call's spend row names (ADR-275). */
@@ -276,20 +279,25 @@ export class EvaluationLlmJudgeService {
       droppedCategories,
       onlineEvaluation,
       traceMedia,
+      isNullText: data.isNullText,
     });
     return { kind: "judged", result: monitor ? result : callResultOf(result) };
   }
 
   /**
    * Whether langevals answers the check because its model is on Azure (ADR-292): the NLP service
-   * does not send the provider's API version or headers. With the editor flag on, none goes there.
+   * does not send the provider's API version or headers. The editor flag moves what it may move.
    */
   async isLangevalsAzure({
     projectId,
+    movesWithEditor,
     ...check
-  }: LangevalsAzureCheck & { projectId: string }): Promise<boolean> {
+  }: LangevalsAzureCheck & {
+    projectId: string;
+    movesWithEditor: () => Promise<boolean>;
+  }): Promise<boolean> {
     if (!this.deps.hasLangevals || !isLangevalsAzureCheck(check)) return false;
-    return !(await this.isOn({ projectId }));
+    return !(await movesWithEditor()) || !(await this.isOn({ projectId }));
   }
 
   /** Refuses a model the project did not enable, before it is asked. */
@@ -370,6 +378,7 @@ export class EvaluationLlmJudgeService {
     settings,
     droppedCategories,
     traceMedia,
+    isNullText,
     queued = false,
     ...call
   }: LlmJudgeCall): Promise<CausedEvaluationResult> {
@@ -378,6 +387,7 @@ export class EvaluationLlmJudgeService {
       settings: llmJudgeSettingsOf({ resultType: engine.resultType, settings }),
       data,
       traceMedia,
+      isNullText,
     });
     const media = await this.readMedia({
       projectId,

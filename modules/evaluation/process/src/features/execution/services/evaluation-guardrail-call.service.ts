@@ -18,10 +18,18 @@ import {
   evaluationRenderBudget,
 } from "../../../rules/evaluation-render-budget.rules.ts";
 import type { EvaluationEditorFlagService } from "./evaluation-editor-flag.service.ts";
+import type { EvaluationGuardrailBlockFlagService } from "./evaluation-guardrail-block-flag.service.ts";
+import {
+  type AskedQuestion,
+  type EvaluationMovedJudgeDeps,
+  findTypesWrittenFor,
+} from "./evaluation-moved-judge.service.ts";
 import { EvaluationSpanDigestService } from "./evaluation-span-digest.service.ts";
 
 type EvaluationGuardrailCallDeps = Readonly<{
-  flag: Pick<EvaluationEditorFlagService, "isOn">;
+  blockFlag: Pick<EvaluationGuardrailBlockFlagService, "isOn">;
+  editorFlag: Pick<EvaluationEditorFlagService, "isOn">;
+  evaluators: EvaluationMovedJudgeDeps["evaluators"];
   traces: Pick<
     TraceApi,
     | "readThreadsTraces"
@@ -48,7 +56,18 @@ export class EvaluationGuardrailCallService {
   }
 
   failsClosed({ projectId }: Readonly<{ projectId: string }>): Promise<boolean> {
-    return this.deps.flag.isOn(projectId);
+    return this.deps.blockFlag.isOn(projectId);
+  }
+
+  /** The evaluations that read stored traces came with the editor, and are refused by its flag. */
+  refusesStoredResults({ projectId }: Readonly<{ projectId: string }>): Promise<boolean> {
+    return this.deps.editorFlag.isOn(projectId);
+  }
+
+  /** The old id of a check the upgrade moved, while its question is as written; else its own. */
+  async getEvaluatorType(asked: AskedQuestion): Promise<string> {
+    const [retiredType] = await findTypesWrittenFor({ evaluators: this.deps.evaluators, asked });
+    return retiredType ?? asked.evaluatorType;
   }
 
   /** The thread's conversation; hidden when the key may not see all of what is read of it. */

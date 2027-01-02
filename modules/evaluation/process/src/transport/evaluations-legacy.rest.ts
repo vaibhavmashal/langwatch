@@ -58,6 +58,7 @@ import {
   evaluatorFailureLogFieldsOf,
   evaluatorSettingsSchemaFor,
   getEvaluatorDefaultSettings,
+  isLlmJudgeEvaluator,
   PII_DETECTION_EVALUATOR,
   type CustomEvaluatorDefinition,
   type EvaluatorDefinition,
@@ -438,7 +439,7 @@ export const evaluationsLegacyRest = defineRestRouter(EvaluationApi)
     summary: "Run an evaluator as a guardrail",
     requestBody: { schema: guardrailInputSchema },
     description:
-      "Run an evaluator inline and gate on one boolean. Same call as the evaluate path with `as_guardrail` set: every outcome carries `passed`, so check `passed` and let the request through only when it is true. The body carries the evaluator's variables, under `data` or as top-level keys, and an optional `thread_id` that fills `conversation` with the thread's stored traces. While online evaluations run on the new editor (`release_online_evaluations_editor`), the call answers within 30 seconds, and an evaluator that skips, fails, misses a variable or runs out of time answers `passed: false` with a `code`; an evaluation that reads stored traces answers `engine_not_realtime`. Without it, a skipped or failed evaluator answers `passed: true`, except PII detection that failed, any evaluator that ran out of time, and one this server cannot run, such as a judge or code without the NLP service, which answer `passed: false`; a plain JSON call whose judge is still working after 95 seconds answers 504 `evaluation_response_timeout` with `passed: false`, so check the HTTP status before you read `passed`. PII detection that is not paid for or has no PII model on the server, or whose guardrails are all switched off, answers `status: \"skipped\"` with `passed: true` either way, and its text goes through unchecked. So does a check by a retired `azure/*` or `openai/moderation` id whose keys were never set up. When you need a completed check, also read `status`.",
+      "Run an evaluator inline and gate on one boolean. Same call as the evaluate path with `as_guardrail` set: every outcome carries `passed`, so check `passed` and let the request through only when it is true. The body carries the evaluator's variables under `data`. A skipped or failed evaluator answers `passed: true`, except PII detection that failed, any evaluator that ran out of time, and one this server cannot run, such as a judge or code without the NLP service, which answer `passed: false`; a plain JSON call whose judge is still working after 95 seconds answers 504 `evaluation_response_timeout` with `passed: false`, so check the HTTP status before you read `passed`. While online evaluations run on the new editor, an evaluation that reads stored traces answers `passed: false` with the code `engine_not_realtime`. A project with `release_guardrails_block_unjudged` on, which is off by default, blocks what was not judged: the call answers within 30 seconds, and an evaluator that skips, fails, misses a variable or runs out of time answers `passed: false` with a `code`. Its variables can then be top-level keys too, and an optional `thread_id` fills `conversation` with the thread's stored traces. PII detection that is not paid for or has no PII model on the server, or whose guardrails are all switched off, answers `status: \"skipped\"` with `passed: true` either way, and its text goes through unchecked. So does a check by a retired `azure/*` or `openai/moderation` id whose keys were never set up. When you need a completed check, also read `status`.",
     tags: ["Evaluations"],
     responses: EVALUATE_RESPONSES,
   })
@@ -731,7 +732,8 @@ async function handleEvaluatorCall(call: EvaluatorCall): Promise<LegacyAnswer> {
   const { app, projectId, body, wait } = call;
   const calledAt = performance.now();
   const isGuardrail = call.asGuardrail || Boolean(body.as_guardrail);
-  if (!isGuardrail || !(await failsClosedInTime({ app, projectId }))) {
+  const failsClosed = () => app.guardrailCallsFailClosed({ projectId });
+  if (!isGuardrail || !(await flagInTime({ projectId, read: failsClosed }))) {
     return settleEvaluatorCall({ ...call, failsClosed: false });
   }
 
@@ -750,12 +752,12 @@ async function handleEvaluatorCall(call: EvaluatorCall): Promise<LegacyAnswer> {
 }
 
 /** The project's flag, read within its share of the deadline; a read that stalls reads as off. */
-async function failsClosedInTime({
-  app,
+async function flagInTime({
   projectId,
+  read,
 }: {
-  app: EvaluationApi;
   projectId: string;
+  read: () => Promise<boolean>;
 }): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stalled = new Promise<false>((resolve) => {
@@ -766,7 +768,7 @@ async function failsClosedInTime({
   });
 
   try {
-    return await Promise.race([app.guardrailCallsFailClosed({ projectId }), stalled]);
+    return await Promise.race([read(), stalled]);
   } finally {
     clearTimeout(timer);
   }
@@ -841,6 +843,11 @@ function failedClosedAnswer(settled: LegacyAnswer): LegacyAnswer {
   );
 }
 
+/** A refusal the caller can act on, as a guardrail that did not pass. */
+function refusedGuardrailAnswer({ code, message, meta }: HandledError): LegacyAnswer {
+  return answer(guardrailNotJudgedBody({ code, details: message, meta }), 200);
+}
+
 /** A call that threw before a verdict: named when the caller can act on it, else logged. */
 function failedClosedOnError({
   error,
@@ -855,10 +862,7 @@ function failedClosedOnError({
     return failedClosedAnswer(stoppedAnswer({ projectId, checkType: "guardrail" }));
   }
   if (HandledError.isHandled(error) && error.fault === "customer") {
-    return answer(
-      guardrailNotJudgedBody({ code: error.code, details: error.message, meta: error.meta }),
-      200,
-    );
+    return refusedGuardrailAnswer(error);
   }
   logger.error(
     { err: withholdWhere({ error, holds: holdsKeyText }), projectId },
@@ -892,13 +896,15 @@ async function settleEvaluatorCall(call: SettlingCall): Promise<LegacyAnswer> {
   });
   if (switchedOff) return switchedOff;
 
-  await refuseStoredResultsEngine({
+  const readable = await refuseStoredResultsEngine({
     app,
     projectId,
-    checkType: saved.checkType,
+    saved,
     monitor,
+    isGuardrail: asGuardrail || Boolean(body.as_guardrail),
     failsClosed,
   });
+  if (readable.kind === "refused") return readable.answer;
 
   // Every legacy `langevals/pairwise_compare` dispatch — from a saved
   // evaluator, a monitor, or a bare slug — is transparently rerouted to
@@ -966,6 +972,7 @@ async function settleEvaluatorCall(call: SettlingCall): Promise<LegacyAnswer> {
     checkType,
     data: read.data,
     settings,
+    isDefaultModel: merged.isDefaultModel,
     params,
     saved,
     monitor,
@@ -975,25 +982,44 @@ async function settleEvaluatorCall(call: SettlingCall): Promise<LegacyAnswer> {
   });
 }
 
-/** An evaluation that reads stored traces, refused by name where the editor's rules apply. */
+/**
+ * An evaluation that reads stored traces, refused by name where the editor's rules apply. A
+ * guardrail's refusal is its own answer, whether or not it blocks what was not judged.
+ */
 async function refuseStoredResultsEngine({
   app,
   projectId,
-  checkType,
+  saved,
   monitor,
+  isGuardrail,
   failsClosed,
 }: {
   app: EvaluationApi;
   projectId: string;
-  checkType: string;
+  saved: ResolvedEvaluator;
   monitor: EvaluationMonitorSummary | null;
+  isGuardrail: boolean;
   failsClosed: boolean;
-}): Promise<void> {
+}): Promise<{ kind: "readable" } | { kind: "refused"; answer: LegacyAnswer }> {
+  const { checkType } = saved;
   const engine = deriveStoredResultsEngine({ checkType, level: monitor?.level });
-  if (engine === null) return;
-  if (!failsClosed && !(await failsClosedInTime({ app, projectId }))) return;
+  if (engine === null) return { kind: "readable" };
+  const refuses = () => app.refusesStoredResults({ projectId });
+  if (!failsClosed && !(await flagInTime({ projectId, read: refuses }))) {
+    return { kind: "readable" };
+  }
 
-  throw new EngineNotRealtimeError({ engine });
+  const error = new EngineNotRealtimeError({ engine });
+  if (!isGuardrail) throw error;
+  const disabled = await buildDisabledGuardrailAnswer({
+    app,
+    projectId,
+    saved,
+    monitor,
+    isGuardrail,
+  });
+
+  return { kind: "refused", answer: disabled ?? refusedGuardrailAnswer(error) };
 }
 
 /** What the evaluator is handed, or the refusal of a call that leaves out what it reads. */
@@ -1221,7 +1247,10 @@ async function mergeEvaluatorSettings({
   monitor: EvaluationMonitorSummary | null;
   isLegacyPairwiseDispatch: boolean;
   evaluatorDefinition: ResolvedEvaluatorDefinition;
-}): Promise<{ settings: Record<string, unknown> | undefined } | { refusal: LegacyAnswer }> {
+}): Promise<
+  | { settings: Record<string, unknown> | undefined; isDefaultModel: boolean }
+  | { refusal: LegacyAnswer }
+> {
   const settingsSchema = evaluatorSettingsSchemaFor(checkType);
   const stored = saved.settings ?? monitor?.parameters ?? {};
 
@@ -1256,6 +1285,7 @@ async function mergeEvaluatorSettings({
         schema: settingsSchema.found ? settingsSchema.schema : undefined,
         settings: withSavedPiiSwitchesRead({ checkType, settings: finalSettings }),
       }),
+      isDefaultModel: isLlmJudgeEvaluator(checkType) && !asked.model,
     };
   } catch (error) {
     logInvalid({ error, projectId, message: "invalid settings received for the evaluator" });
@@ -1360,6 +1390,17 @@ function reportedEvaluatorIdOf({
   );
 }
 
+/** What a run is told of the saved evaluator behind it. */
+function savedRunOf(saved: ResolvedEvaluator) {
+  const evaluatorId = saved.savedEvaluatorId ?? saved.monitorEvaluatorId;
+  const evaluatorVersion = saved.evaluatorVersion ?? null;
+  return {
+    ...(evaluatorId ? { evaluatorId } : {}),
+    ...(evaluatorVersion === null ? {} : { evaluatorVersion }),
+    verdictEngine: saved.verdictEngine ?? null,
+  };
+}
+
 /** The run, its cost, the verdict it reports, and the body the caller reads. */
 async function runAndReport({
   app,
@@ -1367,6 +1408,7 @@ async function runAndReport({
   checkType,
   data,
   settings,
+  isDefaultModel,
   params,
   saved,
   monitor,
@@ -1379,6 +1421,8 @@ async function runAndReport({
   checkType: string;
   data: EvaluationDispatchData;
   settings: Record<string, unknown>;
+  /** Neither the saved evaluator nor the call names the model in the settings. */
+  isDefaultModel: boolean;
   params: EvaluationRESTParams;
   saved: ResolvedEvaluator;
   monitor: EvaluationMonitorSummary | null;
@@ -1392,7 +1436,6 @@ async function runAndReport({
   const evaluatorId = reportedEvaluatorIdOf({ saved, isGuardrail, monitor, params, checkType });
   const evaluatorName = saved.name;
   const evaluatorVersion = saved.evaluatorVersion ?? null;
-  const runEvaluatorId = saved.savedEvaluatorId ?? saved.monitorEvaluatorId;
 
   const runWith = (runSignal: AbortSignal) =>
     app.runEvaluator({
@@ -1400,9 +1443,8 @@ async function runAndReport({
       evaluatorType: checkType,
       data,
       settings,
-      ...(runEvaluatorId ? { evaluatorId: runEvaluatorId } : {}),
-      ...(evaluatorVersion === null ? {} : { evaluatorVersion }),
-      verdictEngine: saved.verdictEngine ?? null,
+      ...(isDefaultModel ? { isDefaultModel } : {}),
+      ...savedRunOf(saved),
       ...(isGuardrail ? { isGuardrail: true } : {}),
       ...(isGuardrail && monitor
         ? { onlineEvaluation: { id: monitor.id, name: monitor.name } }
@@ -1466,7 +1508,32 @@ async function runAndReport({
     ? recordedBehindVerdict({ report, projectId })
     : published({ report, callerWaiting }));
 
-  return verdictAnswer({ result, isGuardrail, failsClosed, checkType });
+  const isUnjudged = isGuardrail && !failsClosed && result.status !== "processed";
+  const passesAs = isUnjudged
+    ? await unjudgedTypeOf({ app, projectId, checkType, settings, saved })
+    : checkType;
+
+  return verdictAnswer({ result, isGuardrail, failsClosed, checkType: passesAs });
+}
+
+/** Whose rule a guardrail without a verdict follows: its old id's for a check the upgrade moved. */
+async function unjudgedTypeOf({
+  app,
+  projectId,
+  checkType: evaluatorType,
+  settings,
+  saved,
+}: {
+  app: EvaluationApi;
+  projectId: string;
+  checkType: string;
+  settings: Record<string, unknown>;
+  saved: ResolvedEvaluator;
+}): Promise<string> {
+  const { evaluatorId, evaluatorVersion } = savedRunOf(saved);
+  if (!evaluatorId || !isLlmJudgeEvaluator(evaluatorType)) return evaluatorType;
+  const asked = { projectId, evaluatorType, settings, evaluatorId, evaluatorVersion };
+  return app.getGuardrailEvaluatorType(asked);
 }
 
 /** The run's result for the caller; a guardrail without a verdict does not pass (ADR-282). */
