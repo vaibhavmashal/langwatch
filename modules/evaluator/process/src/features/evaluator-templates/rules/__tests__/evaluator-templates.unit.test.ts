@@ -289,6 +289,19 @@ describe("the no-code tool templates", () => {
     return filled.query;
   }
 
+  /** @scenario "The confirmation code template neither passes nor fails a tool call with no result" */
+  it("says a trace has no result of the tool before it looks for a code", () => {
+    const { judge } = templateOf("confirmation-code-matches");
+    if (judge.engine !== "code") throw new Error("the template runs code");
+    // The whole line: a verdict added to it would pass or fail the trace.
+    expect(judge.code).toContain(
+      `tool_result: str = None):
+        if not tool_result:
+            return {"label": "no tool result", "details": "The trace has no result of the tool"}
+`,
+    );
+  });
+
   /** @scenario "The required tool template fails a trace that never called the tool" */
   it("matches a trace with the named tool span and fails on No match", () => {
     expect(templateOf("required-tool-called").span).toEqual({

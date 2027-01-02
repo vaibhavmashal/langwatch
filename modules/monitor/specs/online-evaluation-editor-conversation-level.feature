@@ -36,6 +36,22 @@ Feature: Conversation level in the online evaluation editor
     And a statement left with no variable reads the new level's default
 
   @unit
+  Scenario: The whole trace becomes the whole conversation when the level changes
+    Given an LLM judge that reads only the whole trace, as {{trace}}
+    When the member picks Conversation, as a batch or not
+    Then it reads the whole conversation with its tools, and the judge question reads {{conversation}}
+    And switching back to Trace with nothing edited gives the same query and question back
+    And a whole trace read beside another variable, or under another name, stays the last trace
+
+  @unit
+  Scenario: Only a judge with a prompt moves from the whole trace to the whole conversation
+    Given an evaluation that reads only the whole trace, as {{trace}}
+    When the member picks Conversation, as a batch or not
+    Then an LLM judge and a decision model read the whole conversation, as their prompt is reworded
+    And code, which names its inputs itself, and every other kind of judge still read the last trace
+    And so does an LLM judge picked after code was written, so going back to the code still works
+
+  @unit
   Scenario: An end rule that never ends cannot be saved
     When the attribute, the condition and the quiet minutes are all off
     Then the end rule says to pick at least one way for a conversation to end

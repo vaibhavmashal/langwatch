@@ -93,7 +93,7 @@ describe("partsAcrossLevels", () => {
 
   /** @scenario "Picking Batch keeps every condition when the item stays the same" */
   it("keeps every condition when only batching changes, and the bounds come first", () => {
-    const kept = partsAcrossLevels({ parts, from: "trace", to: "trace" });
+    const kept = partsAcrossLevels({ parts, from: "trace", to: "trace", isReadByPrompt: true });
     expect(kept).toEqual(parts);
     expect(printStatement(kept, "trace", { isBatch: true })).toContain(
       "  AND OccurredAt < {dashboard_context_period_end:DateTime64(3)}\n" +
@@ -104,7 +104,12 @@ describe("partsAcrossLevels", () => {
 
   /** @scenario "Picking Batch keeps every condition when the item stays the same" */
   it("leaves out what the other item cannot read when moving to conversations", () => {
-    const moved = partsAcrossLevels({ parts, from: "trace", to: "conversation" });
+    const moved = partsAcrossLevels({
+      parts,
+      from: "trace",
+      to: "conversation",
+      isReadByPrompt: true,
+    });
     expect(moved.conditions.map((condition) => condition.text)).not.toContain(unsaid.text);
   });
 });

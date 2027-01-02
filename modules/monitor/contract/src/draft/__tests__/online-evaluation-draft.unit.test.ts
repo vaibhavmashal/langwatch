@@ -11,6 +11,7 @@ import {
   editParts,
   fillModel,
   replaceExamples,
+  setBatchItem,
   setConditions,
   setDailyCap,
   setEndRule,
@@ -24,6 +25,8 @@ import {
 import { openedDraftOf, shownJudgeOf } from "../online-evaluation-draft-fields.ts";
 import type { EditorDraft } from "../online-evaluation-draft.ts";
 import { DEFAULT_JUDGE, withPrompt, type JudgeDraft } from "../online-evaluation-judge.ts";
+import type { EditorLevel, LevelChoice } from "../online-evaluation-query-words.ts";
+import type { NamedExpression } from "../online-evaluation-variable-rename.ts";
 
 const NAMES = ["input", "output"];
 const GIVEN = NAMES.map((name) => ({ name, expression: name }));
@@ -201,6 +204,9 @@ describe("the examples a save dropped", () => {
   });
 });
 
+/** Which judge the draft holds, and what of it is not the default. */
+type JudgeCase = [judge: string, settings: Partial<JudgeDraft>];
+
 describe("a level change", () => {
   /** @scenario "Going back to a level brings back the query it had" */
   it("brings back the query the level had", () => {
@@ -220,6 +226,105 @@ describe("a level change", () => {
     });
     expect(back.what.query).toBe(written.what.query);
     expect(back.changedAt).toEqual({ query: 3, level: 3 });
+  });
+
+  describe("given an evaluation that reads the whole trace", () => {
+    const WHOLE_TRACE = { name: "trace", expression: "llm_readable_trace(TraceId, 8000)" };
+    const WHOLE_CONVERSATION = {
+      name: "conversation",
+      expression: "llm_readable_thread(ConversationId, 8000)",
+    };
+    const PROMPT = "Read {{trace}}.\nDid the agent promise a refund?";
+
+    const readingOf = (
+      variables: readonly NamedExpression[],
+      judge: Partial<JudgeDraft> = { prompt: PROMPT },
+    ) => {
+      const draft = editParts({
+        draft: opened(judge),
+        parts: { conditions: [], variables },
+      });
+      return accepted({ draft, level: "trace", given: variables });
+    };
+    const accepted = ({
+      draft,
+      level,
+      given,
+    }: {
+      draft: EditorDraft;
+      level: EditorLevel;
+      given: readonly NamedExpression[];
+    }) =>
+      acceptQuery({ draft, given, selection: { level, variables: given.map((one) => one.name) } });
+    const movedTo = (draft: EditorDraft, choice: LevelChoice) =>
+      setLevel({ draft, choice, shown: inWords(draft) });
+    const promptOver = (draft: EditorDraft, names: readonly string[]) =>
+      shownJudgeOf({ draft, variables: names }).prompt;
+
+    /** @scenario "The whole trace becomes the whole conversation when the level changes" */
+    it("reads the whole conversation instead, and the same trace and question going back", () => {
+      const start = readingOf([WHOLE_TRACE]);
+      const moved = movedTo(start, "conversation");
+      const variables = moved.what.words?.parts.variables ?? [];
+      expect(variables).toEqual([WHOLE_CONVERSATION]);
+
+      const read = accepted({ draft: moved, level: "conversation", given: variables });
+      expect(promptOver(read, ["conversation"])).toBe(
+        "Read {{conversation}}.\nDid the agent promise a refund?",
+      );
+
+      const back = movedTo(read, "trace");
+      expect(back.what.query).toBe(start.what.query);
+      const again = accepted({ draft: back, level: "trace", given: [WHOLE_TRACE] });
+      expect(promptOver(again, ["trace"])).toBe(PROMPT);
+    });
+
+    /** @scenario "The whole trace becomes the whole conversation when the level changes" */
+    it("does so for a batch that judges conversations", () => {
+      const batch = movedTo(readingOf([WHOLE_TRACE]), "batch");
+      const moved = setBatchItem({ draft: batch, item: "conversation", shown: inWords(batch) });
+      expect(moved.what.words?.parts.variables).toEqual([WHOLE_CONVERSATION]);
+    });
+
+    /** @scenario "The whole trace becomes the whole conversation when the level changes" */
+    it.each([
+      ["beside another variable", [WHOLE_TRACE, { name: "input", expression: "CapturedInput" }]],
+      ["under another name", [{ ...WHOLE_TRACE, name: "digest" }]],
+    ])("stays the last trace %s", (_, variables) => {
+      const moved = movedTo(readingOf(variables), "conversation");
+      expect(moved.what.words?.parts.variables).toEqual([variables[0]]);
+    });
+
+    const CODE =
+      "class Judge:\n  def __call__(self, trace: str = None):\n    return 'refund' in trace";
+
+    /** @scenario "Only a judge with a prompt moves from the whole trace to the whole conversation" */
+    it("moves for a decision model, whose question is a prompt too", () => {
+      const start = readingOf([WHOLE_TRACE], { engine: "decision", prompt: PROMPT });
+      const moved = movedTo(start, "conversation");
+      expect(moved.what.words?.parts.variables).toEqual([WHOLE_CONVERSATION]);
+    });
+
+    /** @scenario "Only a judge with a prompt moves from the whole trace to the whole conversation" */
+    it.each<JudgeCase>([
+      ["a code judge", { engine: "code", code: CODE }],
+      ["an LLM judge picked after the code was written", { engine: "llm_judge", code: CODE }],
+      ["a saved evaluator", { engine: "specialised" }],
+      ["an exact check", { engine: "exact_match" }],
+      ["no judge picked yet", { engine: null }],
+    ])("stays the last trace for %s, live and as a batch", (_, judge) => {
+      const start = readingOf([WHOLE_TRACE], judge);
+      const live = movedTo(start, "conversation");
+      expect(live.what.words?.parts.variables).toEqual([WHOLE_TRACE]);
+
+      const batch = movedTo(start, "batch");
+      const ofConversations = setBatchItem({
+        draft: batch,
+        item: "conversation",
+        shown: inWords(batch),
+      });
+      expect(ofConversations.what.words?.parts.variables).toEqual([WHOLE_TRACE]);
+    });
   });
 
   /** @scenario "A query beyond words stays as written when the level changes" */
